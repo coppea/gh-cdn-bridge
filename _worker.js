@@ -82,11 +82,18 @@ export default {
 			// 发起请求
 			const response = await fetch(githubRawUrl, { headers });
 
-			// 检查请求是否成功 (状态码 200 到 299)
 			if (response.ok) {
+				const respHeaders = new Headers(response.headers);
+				const upstreamType = (response.headers.get('content-type') || '').toLowerCase();
+				// .html/.htm（或上游本身就是 text/html）：改成 text/html，浏览器才会渲染成页面；
+				// 同时删掉上游的 CSP（它的 sandbox 会禁掉 target="_blank" 新窗口，default-src 'none' 会拦外链资源）
+				if (/\.x?html?$/i.test(url.pathname) || upstreamType.includes('text/html')) {
+					respHeaders.set('Content-Type', 'text/html; charset=utf-8');
+					respHeaders.delete('Content-Security-Policy');
+				}
 				return new Response(response.body, {
 					status: response.status,
-					headers: response.headers
+					headers: respHeaders
 				});
 			} else {
 				const errorText = env.ERROR || '无法获取文件，检查路径或TOKEN是否正确。';
