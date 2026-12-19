@@ -1,4 +1,4 @@
-name = "cf-workers-raw"
+name = "gh-cdn-bridge"
 main = "_worker.js"
 compatibility_date = "2025-08-18"
 keep_vars = true

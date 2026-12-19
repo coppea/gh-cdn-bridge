@@ -1,169 +1,71 @@
-# 🚀 CF-Workers-Raw：轻松访问GitHub私有仓库
+# gh-cdn-bridge
 
-🔐 这个项目允许你通过Cloudflare Workers安全地访问GitHub私有仓库中的原始文件，无需直接暴露你的GitHub令牌。
+通过 **Cloudflare Workers** 将单个 **GitHub 私有仓库** 转为静态资源源站，并结合 **CacheFly CDN** 实现安全回源与全球缓存加速。
 
-- 📁 你有一些存储在GitHub私有仓库中的重要文件
-- 🔗 你想直接通过URL访问这些文件的原始内容（比如配置文件、数据文件等）
-- 🛡️ 但是，你不想在URL中直接暴露你的GitHub令牌，因为这可能会被他人滥用
-- 🎯 你需要为不同的路径设置不同的访问权限
-
-💡 我们的解决方案是使用Cloudflare Workers作为中间层，它替你安全地处理身份验证，让你可以安全地访问私有文件。
-
-> [!TIP]
-> **还有 [EdgeOne Pages 版本](https://github.com/cmliu/CF-Workers-Raw/tree/EdgeOne)**
-
-## 📖 如何使用？ [📺 视频教程](https://www.youtube.com/watch?v=T-bK5o96lqI)
-
-假设你的Cloudflare Workers项目部署在`raw.090227.xyz`，而你要访问的私有文件是`https://raw.githubusercontent.com/cmliu/CF-Workers-Raw/main/_worker.js`。
-
-## 🔑 方法1：通过URL参数传递令牌
-最直接的方法是在URL中添加你的GitHub令牌作为参数：
-```url
-https://raw.090227.xyz/cmliu/CF-Workers-Raw/main/_worker.js?token=你的GitHub令牌
-```
-或者，如果你喜欢完整的原始URL：
-```url
-https://raw.090227.xyz/https://raw.githubusercontent.com/cmliu/CF-Workers-Raw/main/_worker.js?token=你的GitHub令牌
+```text
+GitHub 私有仓库 → Cloudflare Workers（鉴权 / 安全过滤 / 缓存头重写）→ CacheFly CDN → 用户
 ```
 
-## 🌐 方法2：在Workers中设置全局令牌
-如果你经常访问同一个私有仓库，可以在Workers设置中添加一个名为`GH_TOKEN`的变量，值为你的GitHub令牌。这样，你就可以直接访问，无需在URL中每次都包含令牌：
-```url
-https://raw.090227.xyz/cmliu/CF-Workers-Raw/main/_worker.js
-```
-或者，如果你喜欢完整的原始URL：
-```url
-https://raw.090227.xyz/https://raw.githubusercontent.com/cmliu/CF-Workers-Raw/main/_worker.js
-```
+## ✨ 主要特性
 
-## 🔒 方法3：添加额外的访问控制（推荐）
-为了更高的安全性，你可以设置两个变量：
+- **锁死单库与防路径穿越**：仅允许读取环境变量指定的 `GH_NAME / GH_REPO / GH_BRANCH` 仓库与分支；移除任意 URL 透传，并拦截 `..`、`.`、`\`、`\0` 及畸形编码请求，防止被用作公共代理。
+- **CacheFly 回源鉴权（`Bearer`）**：支持通过 Cloudflare 机密变量 `Bearer` 校验 `Authorization: Bearer <密钥>` 请求头，防止他人绕过 CacheFly 直接刷 Worker 额度。
+- **CDN 友好缓存策略**：采用响应头白名单，移除上游的 `Vary: Authorization`、`Content-Security-Policy` 与 GitHub 内部追踪头；静态资源显式返回 `Cache-Control: public, max-age=2592000, s-maxage=2592000`（30 天），HTML 返回 `public, max-age=300, s-maxage=600`，错误响应返回 `no-store`。
+- **完整静态资源 MIME 映射**：修正 `raw.githubusercontent.com` 默认返回 `text/plain` 导致浏览器拦截的问题，支持 HTML、CSS、JS/MJS、JSON、SVG、PNG/JPG/GIF/WebP/AVIF/ICO、字体、PDF、音视频与 WASM。
+- **协议与协商缓存支持**：支持 `GET` / `HEAD` / `OPTIONS`（CORS 预检），透传 `If-None-Match`、`If-Modified-Since` 与 `Range`，正确处理 `304 Not Modified` 与分片加载。
+- **根路径伪装 / 跳转**：访问 `/` 时按优先级执行 `URL302` 跳转、`URL` 反代或默认 Nginx 伪装页。
 
-- `GH_TOKEN`：你的GitHub令牌
-- `TOKEN`：一个自定义的访问密钥（比如mysecretkey）
+## 📊 环境变量说明
 
-然后，你的URL会是这样的：
-```url
-https://raw.090227.xyz/cmliu/CF-Workers-Raw/main/_worker.js?token=mysecretkey
-```
-或者，如果你喜欢完整的原始URL：
-```url
-https://raw.090227.xyz/https://raw.githubusercontent.com/cmliu/CF-Workers-Raw/main/_worker.js?token=mysecretkey
-```
-这种方法提供了双重安全：即使有人猜到了你的自定义密钥，他们仍然无法访问你的GitHub文件，因为GitHub令牌是安全地存储在Workers设置中的。
+在 Cloudflare Worker 后台 **设置 → 变量和机密** 中配置（名称区分大小写）：
 
-## 🎯 方法4：路径专用令牌控制（✨ 新功能！）
-为了实现更细粒度的访问控制，你可以为不同的路径设置专用的访问令牌：
+| 变量名 | 类型建议 | 必填 | 示例 | 说明 |
+| --- | --- | --- | --- | --- |
+| `GH_NAME` | 文本变量 | 是 | `your-username` | GitHub 用户名 |
+| `GH_REPO` | 文本变量 | 是 | `your-private-repo` | 私有仓库名称 |
+| `GH_BRANCH` | 文本变量 | 是 | `main` | 分支名称（如 `main` 或 `master`） |
+| `GH_TOKEN` | **机密（Secret）** | 是 | `github_pat_...` | GitHub PAT，推荐使用单库只读 Fine-grained PAT |
+| `Bearer` | **机密（Secret）** | 否 | `your-random-secret` | CacheFly 回源鉴权密钥；不配置则跳过回源校验 |
+| `URL302` | 文本变量 | 否 | `https://example.com` | 根路径 `/` 302 跳转地址（支持多个，逗号/空格/换行分隔） |
+| `URL` | 文本变量 | 否 | `https://example.com` | 根路径 `/` 反代地址（未配置 `URL302` 时生效） |
+| `ERROR` | 文本变量 | 否 | `无法获取文件` | 上游请求失败时的自定义提示文本 |
 
-设置 `TOKEN_PATH` 变量，格式为：`专用令牌@路径`，多个路径用逗号分隔：
-```
-TOKEN_PATH="123456@sh,abcdef@admin,xyz789@private"
-```
+## 🔑 创建 GitHub Fine-grained PAT
 
-使用方式：
-```url
-https://raw.090227.xyz/sh/script.py?token=123456
-https://raw.090227.xyz/admin/config.json?token=abcdef
-https://raw.090227.xyz/private/data.txt?token=xyz789
-```
+1. 打开 GitHub **Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**。
+2. **Token name**：填写便于识别的名称（如 `cf-worker-readonly`）。
+3. **Expiration**：根据需要选择有效期（避免误用默认 30 天导致过期失联）。
+4. **Repository access**：选择 **Only select repositories**，仅勾选你的私有仓库（如 `your-private-repo`）。
+5. **Permissions → Repository permissions**：将 **Contents** 设为 **Read-only**（`Metadata` 会自动变为只读），其余保持默认无权限。
+6. 生成后立即复制 `github_pat_...`，在 Cloudflare Worker 中存为机密变量 `GH_TOKEN`。
 
-🛡️ **安全特性**：
-- ✅ 每个路径都有独立的访问令牌
-- ✅ 令牌验证成功后自动使用 `GH_TOKEN` 访问GitHub
-- ✅ 防止大小写绕过（路径自动转换为小写比较）
-- ✅ 防止URL编码绕过（自动解码）
-- ✅ 精确路径匹配，防止部分匹配绕过
+> 提示：如果本地图床工具（如 PicX）需要上传图片，请继续使用具备写入权限的独立令牌，不要替换为上述只读令牌。
 
-## 🔍 方法5：隐藏GitHub路径信息
+## ⚡ CacheFly Origin 配置
 
-为了更高的隐私性，你可以设置多个变量来隐藏真实的GitHub路径：
+在 CacheFly 对应 Service 的 Origin（`WEB`）设置中填写：
 
-- 🧑‍💻 `GH_NAME`：你的GitHub用户名（例如: **cmliu**）
-```url
-https://raw.090227.xyz/CF-Workers-Raw/main/_worker.js?token=sd123123
-```
+- **Origin Hostname**：你的 Worker 域名（如 `your-worker.workers.dev` 或自定义源站域名）
+- **Authorization**：勾选开启
+- **Authorization method**：选择 `Bearer`
+- **Token**：填入与 Cloudflare 机密变量 `Bearer` **完全相同的纯密钥**（无需手动加 `Bearer ` 前缀）
+- **Schema**：选择 `Always HTTPS`
+- **Cache by Query Param**：建议**不勾选**，防止通过随机查询参数击穿缓存
+- **TTL**：图床类静态资源可设为较长值（如 `31536000`）；若覆盖更新了同名 HTML 或图片，在 CacheFly 后台手动 Purge 对应 URL 即可
 
-- 📦 `GH_REPO`：你的GitHub仓库名（例如: **CF-Workers-Raw**，必须设置`GH_NAME`变量为前提）
-```url
-https://raw.090227.xyz/main/_worker.js?token=sd123123
-```
+## ✅ 部署后验证
 
-- 🌿 `GH_BRANCH`：你的GitHub分支名（例如: **main**，必须设置`GH_NAME`和`GH_REPO`变量为前提）
-```url
-https://raw.090227.xyz/_worker.js?token=sd123123
-```
+1. **防绕过验证**：直接请求 Worker 源站路径：
+   ```bash
+   curl -I https://your-worker.workers.dev/path/to/image.png
+   ```
+   配置了 `Bearer` 时应返回 `403 Forbidden`。
+2. **CDN 加速与缓存验证**：连续两次请求 CacheFly 域名：
+   ```bash
+   curl -I https://your-cachefly-domain/path/to/image.png
+   ```
+   应返回 `200 OK`，响应头包含 `Cache-Control: public, max-age=2592000, s-maxage=2592000` 与正确的 `Content-Type`，且第二次请求命中 CacheFly 缓存。
 
-⚠️ **注意**：如您使用完整的原始URL，则以上变量将不会生效！
-```url
-https://raw.090227.xyz/https://raw.githubusercontent.com/cmliu/CF-Workers-Raw/main/_worker.js?token=sd123123
-```
+## 🙏 致谢
 
-## ⚙️ 如何设置这些变量？
-
-在你的Cloudflare Workers管理面板中：
-
-1. 🏠 进入你的Workers项目
-2. ⚙️ 点击**设置**标签
-3. 📋 滚动到**环境变量**部分
-4. ➕ 添加以下变量：
-   - 🔑 变量：GH_TOKEN，值：你的GitHub个人访问令牌
-   - 🔐 变量：TOKEN（可选），值：你的自定义访问密钥
-   - 🎯 变量：TOKEN_PATH（可选），值：路径专用令牌配置（格式：`令牌@路径`）
-     
-💡 GitHub个人访问令牌可以在GitHub设置中的"Developer settings" > "Personal access tokens (classic)"页面生成。
-
-## ❌ 错误处理
-
-如果出现问题，你会看到以下错误消息之一：
-
-- 🚫 **TOKEN错误**：你提供的访问密钥不正确
-- ⚠️ **TOKEN不能为空**：需要提供GitHub令牌
-- 📂 **无法获取文件，检查路径或TOKEN是否正确**：文件路径错误或令牌无权访问该文件
-- 🔧 **服务器GitHub TOKEN配置错误**：服务器端GitHub令牌未正确配置
-
-# 📊 变量说明
-
-| 变量名 | 示例 | 必填 | 备注 | 
-|--|--|--|--|
-| GH_TOKEN| `ghp_CgmlL2b5J8Z1soNUquc0bZblkbO3gKxhn13t`| ❌| 您的GitHub令牌 **token**|
-| TOKEN| `nicaibudaowo` | ❌| `GH_TOKEN`和`TOKEN`同时存在的时候会作为访问鉴权，单独赋值时的效果与`GH_TOKEN`相同|
-| TOKEN_PATH| `sh@123456`,`admin@abcdef` | ❌| 路径专用令牌，格式为`路径@令牌`，多个配置用`换行符`分隔|
-| GH_NAME| `cmliu` | ❌| 你的GitHub用户名 |
-| GH_REPO| `CF-Workers-Raw` | ❌| 你的GitHub仓库(必须设置`GH_NAME`变量为前提) |
-| GH_BRANCH| `main` | ❌| 你的GitHub分支(必须设置`GH_NAME`和`GH_REPO`变量为前提) |
-| URL302 | `https://t.me/CMLiussss` |❌| 主页302跳转 |
-| URL | `https://github.com/cmliu/CF-Workers-Raw/blob/main/README.md` |❌| 主页伪装 |
-| ERROR | `无法获取文件，检查路径或TOKEN是否正确。` |❌| 自定义错误提示 |
-
-## 🎯 TOKEN_PATH 详细说明
-
-TOKEN_PATH 是一个强大的新功能，允许你为不同的路径设置专用的访问令牌：
-
-### 📝 配置格式
-```
-TOKEN_PATH="令牌1@路径1,令牌2@路径2,令牌3@路径3"
-```
-
-### 💡 使用示例
-配置：
-```
-TOKEN_PATH="123456@sh,abcdef@admin,xyz789@private"
-GH_TOKEN="ghp_your_github_token"
-```
-
-访问方式：
-- ✅ `/sh/script.py?token=123456` - 使用专用令牌123456访问sh路径
-- ✅ `/admin/config?token=abcdef` - 使用专用令牌abcdef访问admin路径
-- ✅ `/private/data?token=xyz789` - 使用专用令牌xyz789访问private路径
-- ❌ `/sh/script.py?token=wrong` - TOKEN错误
-- ❌ `/sh/script.py` - TOKEN不能为空
-
-### 🛡️ 安全特性
-- 🔒 **令牌隔离**：用户访问令牌与GitHub API令牌完全分离
-- 🎯 **路径精确匹配**：防止路径注入和绕过攻击
-- 📝 **大小写不敏感**：自动处理大小写问题
-- 🔓 **URL解码**：自动处理编码绕过尝试
-- ⚡ **自动切换**：验证成功后自动使用GH_TOKEN访问GitHub
-
-# 🙏 感谢
-我自己的脑洞、ChatGPT
+本项目最初 Fork 自 [cmliu/CF-Workers-Raw](https://github.com/cmliu/CF-Workers-Raw)，现已重构为面向单私有仓库 + CacheFly CDN 加速的独立精简版本。
